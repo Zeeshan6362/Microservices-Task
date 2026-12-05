@@ -1,6 +1,13 @@
 const express = require('express');
 const app = express();
-const port = 3001;
+const port = Number(process.env.PORT || 3001);
+
+app.use((req, res, next) => {
+  if (req.path !== '/health') {
+    console.log(`Product Service ${req.method} ${req.path}`);
+  }
+  next();
+});
 
 app.get('/health', (req, res) => {
   res.json({ status: 'Product Service is healthy' });

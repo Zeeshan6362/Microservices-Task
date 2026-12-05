@@ -1,119 +1,160 @@
-# Node.js Microservices with Docker Compose
+# Microservices on Minikube
 
-This project containerizes four Node.js services and runs them together with Docker Compose on a shared network.
+This project deploys the existing User, Product, Order, and Gateway Node.js services to a local Minikube Kubernetes cluster. The original Dockerfiles and Docker Compose setup are retained; Kubernetes manifests and local build steps are added for the assignment.
 
-## Services
+## Assignment coverage
 
-| Service | Port | Main endpoints |
-|---|---:|---|
-| User Service | 3000 | `/health`, `/users` |
-| Product Service | 3001 | `/health`, `/products` |
-| Order Service | 3002 | `/health`, `/orders` |
-| Gateway Service | 3003 | `/health`, `/api/users`, `/api/products`, `/api/orders` |
+| Requirement | Implementation |
+|---|---|
+| Four Deployments | `deployments/` contains one Deployment per service |
+| Requests, limits, environment and health probes | Each Deployment specifies these settings |
+| Discovery and service ports | `services/` contains four `ClusterIP` Services; Kubernetes DNS names match the gateway URLs |
+| Minikube deployment | Build images inside Minikube, then apply the manifests with `kubectl` |
+| Connectivity evidence | Test the Gateway routes and inspect Gateway and backend logs |
+| Submission evidence | Save the three requested screenshots under `screenshots/` as described below |
 
-The gateway forwards requests to the user, product, and order services over the Compose network.
+## Cost and local-only boundary
 
-## Requirements
+All Kubernetes resources in these instructions run on your computer. They do not create cloud resources, load balancers, or paid registry accounts. The application uses locally built images and does not publish them to a registry.
 
-- Docker Desktop with the Docker Engine running
-- Git, if you need to clone the repository
+Starting Minikube consumes local CPU, memory, and disk space. Building the images downloads the public `node:20-alpine` base image and npm packages. There is no charge from Minikube or Kubernetes, but a metered Internet connection could charge for data transfer. Check that before building if your connection has a data cap. Stop here if downloads may incur a cost.
 
-## Start the application
+## Prerequisites
 
-From the repository root, run:
+- Docker Desktop with its Linux container engine running
+- Minikube and `kubectl` installed
+- Git is optional when working from a ZIP copy
+- PowerShell for the commands below
+
+Confirm the tools and Docker engine are available:
 
 ```powershell
-docker compose up --build -d
+minikube version
+kubectl version --client
+docker info
 ```
 
-Check that all four services are running:
+## Start a local cluster
+
+Use the Docker driver. This keeps Kubernetes on the local machine and avoids cloud providers:
 
 ```powershell
-docker compose ps
+minikube start --driver=docker --cpus=2 --memory=2200 --disk-size=20g
+kubectl config current-context
 ```
 
-To follow the service logs:
+The current context should be `minikube`.
+
+## Build service images inside Minikube
+
+Build the images in Minikube's image store so the cluster does not need a remote application registry:
 
 ```powershell
-docker compose logs -f
+minikube image build --tag microservices-task/user-service:local .\Microservices\user-service
+minikube image build --tag microservices-task/product-service:local .\Microservices\product-service
+minikube image build --tag microservices-task/order-service:local .\Microservices\order-service
+minikube image build --tag microservices-task/gateway-service:local .\Microservices\gateway-service
 ```
 
-Press `Ctrl+C` to stop following the logs. The containers will continue running.
+The build uses the existing Dockerfiles. Each image is tagged in its Deployment and uses `imagePullPolicy: IfNotPresent`.
 
-## Test the services
+## Apply Kubernetes manifests
 
-Run these PowerShell commands to check each service's health endpoint:
+Run these commands from the repository root:
 
 ```powershell
-Invoke-RestMethod "http://localhost:3000/health"
-Invoke-RestMethod "http://localhost:3001/health"
-Invoke-RestMethod "http://localhost:3002/health"
+kubectl apply -f .\deployments\
+kubectl apply -f .\services\
+kubectl get deployments
+kubectl get services
+kubectl get pods -o wide
+```
+
+Wait until all four pods show `Running` and `1/1` ready. Check rollout status if needed:
+
+```powershell
+kubectl rollout status deployment/user-service
+kubectl rollout status deployment/product-service
+kubectl rollout status deployment/order-service
+kubectl rollout status deployment/gateway-service
+```
+
+All four Services are `ClusterIP`; they are reachable inside the cluster only. The gateway resolves `user-service`, `product-service`, and `order-service` through Kubernetes DNS.
+
+## Test the Gateway and service communication
+
+In one PowerShell window, forward a local port to the Gateway Service and leave the command running:
+
+```powershell
+kubectl port-forward service/gateway-service 3003:3003
+```
+
+In a second PowerShell window, check health and all three proxied routes:
+
+```powershell
 Invoke-RestMethod "http://localhost:3003/health"
-```
-
-Check the gateway routes:
-
-```powershell
 Invoke-RestMethod "http://localhost:3003/api/users"
 Invoke-RestMethod "http://localhost:3003/api/products"
 Invoke-RestMethod "http://localhost:3003/api/orders"
 ```
 
-Create an order through the gateway:
+Create an in-memory order through the Gateway, then confirm it appears in the order list:
 
 ```powershell
 Invoke-RestMethod `
-    -Method Post `
-    -Uri "http://localhost:3003/api/orders" `
-    -ContentType "application/json" `
-    -Body '{"userId":1,"productId":1}' |
-    ConvertTo-Json -Depth 5
+  -Method Post `
+  -Uri "http://localhost:3003/api/orders" `
+  -ContentType "application/json" `
+  -Body '{"userId":1,"productId":1}' | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod "http://localhost:3003/api/orders"
 ```
 
-The order service stores orders in memory. Orders are cleared when its container restarts.
+The Order Service stores orders in memory, so created orders are cleared if its pod restarts.
 
-## Stop the application
+## Inspect service communication
 
-Stop and remove the containers and Compose network:
+After running the Gateway requests, collect logs from the Gateway and its backend services:
 
 ```powershell
-docker compose down
+kubectl logs deployment/gateway-service --tail=30
+kubectl logs deployment/user-service --tail=30
+kubectl logs deployment/product-service --tail=30
+kubectl logs deployment/order-service --tail=30
 ```
+
+The Gateway logs its route and downstream service calls. Each backend logs the HTTP method and path it received.
+
+## Required screenshots
+
+Save genuine screenshots from the running Minikube cluster in `screenshots/` using these exact names:
+
+1. `pods.png` — show `kubectl get pods -o wide` and `kubectl get services` with all four services ready.
+2. `logs.png` — show Gateway forwarding messages and matching backend request logs.
+3. `service-test.png` — show successful health, user, product, order, and order-creation results through the port-forwarded Gateway.
+
+Do not use the existing Docker screenshots as Kubernetes evidence. They are retained as historical evidence of the original Docker implementation.
 
 ## Troubleshooting
 
-- **Docker commands fail to connect:** Start Docker Desktop and wait until the engine is running.
-- **A port is already in use:** Stop the other application using that port, then run `docker compose up --build -d` again.
-- **A container is not running:** Check its status with `docker compose ps` and inspect its logs with `docker compose logs <service-name>`. Service names are `user-service`, `product-service`, `order-service`, and `gateway-service`.
-- **Gateway routes return errors:** Confirm all four containers are running. The gateway calls the other services by their Compose service names on the shared network.
+- **Docker engine unavailable:** Start Docker Desktop, wait for its Linux engine to become ready, then retry `minikube start`.
+- **Minikube cannot start:** Run `minikube status`; check that Docker Desktop has enough available memory and that hardware virtualization is enabled.
+- **Pods show `ImagePullBackOff`:** The manifests expect locally built images. Confirm the four `minikube image build` commands completed and that each image tag matches the corresponding Deployment.
+- **Pods are not ready:** Run `kubectl describe pod <pod-name>` and `kubectl logs deployment/<service-name>` to inspect probe failures or startup errors.
+- **Gateway returns an error:** Check that all backend pods are ready, then inspect the Gateway and backend logs. Confirm the Service names and ports in `deployments/gateway-service.yaml` match the manifests in `services/`.
+- **Port-forward fails:** Check that local port 3003 is free, then retry `kubectl port-forward service/gateway-service 3003:3003`.
+- **Order list becomes empty:** Orders are held in memory and do not survive an Order Service restart.
 
-## Docker evidence
+## Stop the local cluster
 
-The screenshot below shows the four services running in Docker Desktop with their published ports.
+When finished, stop Minikube to release its local resources:
 
-![Docker Desktop showing the microservices running](screenshots/1.9%20Dockerdesktop%20view%20of%20containers%20running.png)
-
-## Project layout
-
-```text
-Microservices-Task/
-├── Microservices/
-│   ├── gateway-service/
-│   │   ├── Dockerfile
-│   │   ├── app.js
-│   │   └── package.json
-│   ├── order-service/
-│   │   ├── Dockerfile
-│   │   ├── app.js
-│   │   └── package.json
-│   ├── product-service/
-│   │   ├── Dockerfile
-│   │   ├── app.js
-│   │   └── package.json
-│   └── user-service/
-│       ├── Dockerfile
-│       ├── app.js
-│       └── package.json
-├── screenshots/  # Build and testing evidence
-└── docker-compose.yml
+```powershell
+minikube stop
 ```
+
+This stops the local cluster without deleting the project files or images.
+
+## Submission package
+
+The assignment requests a ZIP named `submission.zip` containing `deployments/`, `services/`, `screenshots/`, and this README. Create the ZIP only after all three real Minikube screenshots have been saved. The optional Ingress bonus is not included; the required services remain private `ClusterIP` Services as requested.
